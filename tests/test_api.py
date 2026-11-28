@@ -1,11 +1,18 @@
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
 from app.schemas import ICD10Code, NoteAnalysis, RiskFlag, SOAPNote
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _configured_llm():
+    with patch("app.main.client_from_env", return_value=MagicMock()):
+        yield
 
 
 def _mock_analysis() -> NoteAnalysis:
@@ -62,3 +69,20 @@ def test_analyze_icd10_structure(mock_analyze):
     assert len(codes) == 1
     assert codes[0]["code"] == "I10"
     assert 0 <= codes[0]["confidence"] <= 1
+
+
+def test_analyze_without_llm_config_returns_503():
+    with patch("app.main.client_from_env", side_effect=RuntimeError("LLM backend not configured: set LLM_BASE_URL")):
+        response = client.post("/analyze", json={"note_text": "Patient seen today."})
+    assert response.status_code == 503
+    assert "LLM backend not configured" in response.json()["detail"]
+
+
+@patch("app.main.analyze_note")
+def test_failure_log_does_not_contain_note_text(mock_analyze, caplog):
+    mock_analyze.side_effect = ValueError("could not parse: John Doe, DOB 01/02/1960")
+    response = client.post("/analyze", json={"note_text": "John Doe, DOB 01/02/1960, chest pain."})
+    assert response.status_code == 500
+    assert "analysis_failed" in caplog.text
+    assert "John Doe" not in caplog.text
+    assert "John Doe" not in response.text

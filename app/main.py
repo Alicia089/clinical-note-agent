@@ -1,6 +1,7 @@
 from fastapi import FastAPI, HTTPException
 
 from .agent import analyze_note
+from .llm import client_from_env
 from .phi_logger import PHISafeLogger
 from .schemas import ClinicalNote, NoteAnalysis
 
@@ -16,7 +17,12 @@ def health():
 @app.post("/analyze", response_model=NoteAnalysis)
 def analyze(note: ClinicalNote):
     try:
-        return analyze_note(note.note_text)
+        client = client_from_env()
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    try:
+        return analyze_note(note.note_text, client)
     except Exception as e:
-        logger.error("analysis_failed", error=str(e))
+        # Log only the error type: exception messages can echo note text (PHI).
+        logger.error("analysis_failed", error_type=type(e).__name__)
         raise HTTPException(status_code=500, detail="Analysis failed")
